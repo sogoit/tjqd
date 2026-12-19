@@ -130,18 +130,23 @@ else
     fi
 fi
 
-# -X ours only takes r11 for the conflicting hunks. The remaining VegaVK
-# additions in the same files often use struct layouts that r11's hunks
-# deliberately do not provide, so that mix does not compile (push sets,
-# command meta, kbase, ...). Make the ours variant coherent by taking r11's
-# whole file for every conflicted path; non-conflicting files still contain
-# both sides' independent changes.
-if [ "$VARIANT" = "ours" ] && grep -q '^src/' "$REPORT/conflict-files.txt"; then
-    echo "ours: using the full r11 file for every conflicted path" >> "$REPORT/summary.txt"
+# -X ours only takes r11 for the conflicting hunks. Remaining VegaVK additions
+# in the same files (including auto-merged headers) often use struct layouts
+# or function signatures that r11's hunks deliberately do not provide, so that
+# mix does not compile (push sets, command meta, kbase, ...). Make the ours
+# variant coherent by taking r11's whole file for every path that BOTH sides
+# changed; files only VegaVK changed still carry its independent patches.
+if [ "$VARIANT" = "ours" ]; then
+    git -C "$JIM" diff --name-only "$JIM_BASE" "$JIM_R11" | sort -u > "$WORK/r11-files.txt"
+    git -C "$JIM" diff --name-only "$JIM_BASE" vegavk | sort -u > "$WORK/vegavk-files.txt"
+    comm -12 "$WORK/r11-files.txt" "$WORK/vegavk-files.txt" > "$WORK/both-files.txt"
+    echo "ours: taking the full r11 file for every path both sides changed ($(wc -l < "$WORK/both-files.txt") paths)" >> "$REPORT/summary.txt"
     while IFS= read -r rel; do
         [ -n "$rel" ] || continue
-        git -C "$JIM" checkout "$JIM_R11" -- "$rel"
-    done < "$REPORT/conflict-files.txt"
+        if git -C "$JIM" cat-file -e "$JIM_R11:$rel" 2>/dev/null; then
+            git -C "$JIM" checkout "$JIM_R11" -- "$rel"
+        fi
+    done < "$WORK/both-files.txt"
 fi
 
 if [ -n "$(git -C "$JIM" ls-files -u)" ]; then
