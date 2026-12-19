@@ -130,6 +130,20 @@ else
     fi
 fi
 
+# -X ours only takes r11 for the conflicting hunks. The remaining VegaVK
+# additions in the same files often use struct layouts that r11's hunks
+# deliberately do not provide, so that mix does not compile (push sets,
+# command meta, kbase, ...). Make the ours variant coherent by taking r11's
+# whole file for every conflicted path; non-conflicting files still contain
+# both sides' independent changes.
+if [ "$VARIANT" = "ours" ] && grep -q '^src/' "$REPORT/conflict-files.txt"; then
+    echo "ours: using the full r11 file for every conflicted path" >> "$REPORT/summary.txt"
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        git -C "$JIM" checkout "$JIM_R11" -- "$rel"
+    done < "$REPORT/conflict-files.txt"
+fi
+
 if [ -n "$(git -C "$JIM" ls-files -u)" ]; then
     echo "error: unresolved merge entries remain" >&2
     git -C "$JIM" ls-files -u >&2
