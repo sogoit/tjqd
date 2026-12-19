@@ -210,6 +210,19 @@ else:
 if text != original:
     path.write_text(text, encoding="utf-8")
 print("fixup: done, changed=%s" % (text != original))
+
+# With -X theirs, panvk_mempool.h has VegaVK's shared-pool fields (no
+# 'retained'), while the common inline panvk_bo_pool_init() kept r11's
+# bo_pool->retained = 0 line. Drop the now-stale initialisation; the
+# memset above it already zeroes the whole pool struct.
+mp = root / "src" / "panfrost" / "vulkan" / "panvk_mempool.h"
+mt = mp.read_text(encoding="utf-8")
+mt2, n = re.subn(r"(?m)^[ \t]*bo_pool->retained = 0;[ \t]*\r?\n", "", mt, count=1)
+if n:
+    mp.write_text(mt2, encoding="utf-8")
+    print("fixup: removed stale bo_pool->retained initialisation")
+else:
+    print("fixup: no stale bo_pool->retained initialisation")
 KBASE_FIXUP_PY
     if ! python3 "$WORK/merge-fixups.py" "$JIM" > "$REPORT/merge-fixups.log" 2>&1; then
         echo "error: merge-fixups.py failed; see ci-report/merge-fixups.log" >&2
