@@ -217,6 +217,18 @@ KBASE_FIXUP_PY
         exit 1
     fi
     cat "$REPORT/merge-fixups.log"
+
+    # r11 and VegaVK both changed the gralloc libc++ __config_site. The
+    # automatic merge combines incompatible libc++ thread settings and NDK
+    # r29 then cannot find std::mutex / std::sstream. r11's copy is the one
+    # its README says works with r29; restore it for hybrid builds.
+    if git -C "$JIM" show "$JIM_R11:android/gralloc/abi_override/c++/v1/__config_site" \
+        > "$JIM/android/gralloc/abi_override/c++/v1/__config_site"; then
+        echo "fixup: restored r11 gralloc __config_site for NDK r29" | tee -a "$REPORT/merge-fixups.log"
+    else
+        echo "error: could not restore r11 gralloc __config_site" >&2
+        exit 1
+    fi
 fi
 
 echo "== 3/4 Build libvulkan_panfrost.so =="
