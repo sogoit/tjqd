@@ -143,6 +143,14 @@ if [ "$VARIANT" = "ours" ]; then
     echo "ours: taking the full r11 file for every path both sides changed ($(wc -l < "$WORK/both-files.txt") paths)" >> "$REPORT/summary.txt"
     while IFS= read -r rel; do
         [ -n "$rel" ] || continue
+        # These two headers auto-merged cleanly and carry the VegaVK helper
+        # pan_nir_load_va_buf_texel / PAN_BUF_CVT_TAG_* needed by
+        # pan_nir_lower_tex.c. Taking r11's file here removed that helper.
+        case "$rel" in
+            src/panfrost/compiler/pan_nir.h|src/panfrost/compiler/pan_compiler.h)
+                continue
+                ;;
+        esac
         if git -C "$JIM" cat-file -e "$JIM_R11:$rel" 2>/dev/null; then
             git -C "$JIM" checkout "$JIM_R11" -- "$rel"
         fi
