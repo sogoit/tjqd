@@ -154,6 +154,71 @@ git -C "$JIM" rev-parse HEAD > "$REPORT/final-commit.txt"
 git -C "$JIM" diff --stat > "$REPORT/final-uncommitted-stat.txt" || true
 git -C "$JIM" log --oneline --max-count=12 > "$REPORT/git-log-head.txt" || true
 
+# Automatic 3-way merge artefacts in kbase_kmod.c: both sides added a
+# dmabuf_fd member and r11-only callsites name wake_fd/flush_every_call.
+# Apply the minimal textual reconciliation to the two hybrid variants only.
+# The Python fixup is embedded here so the build needs no extra source file.
+if [ "$VARIANT" = "theirs" ] || [ "$VARIANT" = "ours" ]; then
+    cat > "$WORK/merge-fixups.py" <<'KBASE_FIXUP_PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+path = root / "src" / "panfrost" / "lib" / "kmod" / "kbase_kmod.c"
+text = path.read_text(encoding="utf-8")
+original = text
+
+# struct kbase_kmod_bo: remove duplicate int dmabuf_fd; keep the first.
+m = re.search(r"(?ms)^struct kbase_kmod_bo \{.*?^\};", text)
+if not m:
+    print("fixup: struct kbase_kmod_bo not found")
+else:
+    block = m.group(0)
+    lines = block.splitlines(True)
+    inds = [i for i, line in enumerate(lines)
+            if re.fullmatch(r"[ \t]*int dmabuf_fd;[ \t]*\r?\n?", line)]
+    if len(inds) > 1:
+        for i in reversed(inds[1:]):
+            del lines[i]
+        block = "".join(lines)
+        text = text[:m.start()] + block + text[m.end():]
+        print("fixup: removed %d duplicate dmabuf_fd member(s)" % (len(inds) - 1))
+    else:
+        print("fixup: dmabuf_fd member count OK (%d)" % len(inds))
+
+# struct kbase_csf_dev: -X theirs has VegaVK fields (wake_efd/direct_waiters);
+# r11-only callsites still use wake_fd and flush_every_call.
+m = re.search(r"(?ms)^struct kbase_csf_dev \{.*?^\};", text)
+if not m:
+    print("fixup: struct kbase_csf_dev not found")
+else:
+    block = m.group(0)
+    if "int wake_efd;" in block and "int wake_fd;" not in block:
+        mm = re.search(r"(?m)^([ \t]*)bool thread_started, stop, dead;[ \t]*$", block)
+        if mm:
+            indent = mm.group(1)
+            ins = "\n" + indent + "int wake_fd;" + "\n" + indent + "bool flush_every_call;"
+            block = block[:mm.end()] + ins + block[mm.end():]
+            text = text[:m.start()] + block + text[m.end():]
+            print("fixup: added wake_fd and flush_every_call to kbase_csf_dev")
+        else:
+            print("fixup: thread_started,stop,dead anchor not found")
+    else:
+        print("fixup: kbase_csf_dev fields already compatible")
+
+if text != original:
+    path.write_text(text, encoding="utf-8")
+print("fixup: done, changed=%s" % (text != original))
+KBASE_FIXUP_PY
+    if ! python3 "$WORK/merge-fixups.py" "$JIM" > "$REPORT/merge-fixups.log" 2>&1; then
+        echo "error: merge-fixups.py failed; see ci-report/merge-fixups.log" >&2
+        tail -n 60 "$REPORT/merge-fixups.log" >&2
+        exit 1
+    fi
+    cat "$REPORT/merge-fixups.log"
+fi
+
 echo "== 3/4 Build libvulkan_panfrost.so =="
 if ! ( cd "$JIM" && sh ./build.sh "$NDK" ) > "$REPORT/build.log" 2>&1; then
     echo "error: upstream build.sh failed; last 120 lines of ci-report/build.log:" >&2
