@@ -204,8 +204,36 @@ else:
             print("fixup: added wake_fd and flush_every_call to kbase_csf_dev")
         else:
             print("fixup: thread_started,stop,dead anchor not found")
+    elif "int wake_fd;" in block and "int wake_efd;" not in block:
+        # -X ours keeps r11's struct while non-conflicting VegaVK code still
+        # references VegaVK's fields. Add those fields so that side compiles.
+        mm = re.search(r"(?m)^([ \t]*)bool thread_started, stop;[ \t]*$", block)
+        if mm:
+            indent = mm.group(1)
+            extra = ["int fd;", "int wake_efd;", "int wake_pending;", "int refs;",
+                     "unsigned direct_waiters;", "unsigned cond_waiters;",
+                     "bool direct_cooldown;", "bool dead;"]
+            ins = "\n" + "\n".join(indent + x for x in extra)
+            block = block[:mm.end()] + ins + block[mm.end():]
+            text = text[:m.start()] + block + text[m.end():]
+            print("fixup: added VegaVK fields to r11 kbase_csf_dev")
+        else:
+            print("fixup: r11 thread_started,stop anchor not found")
     else:
         print("fixup: kbase_csf_dev fields already compatible")
+
+# -X ours chose r11's poll loop in kbase_csf_thread (pfds[]) while a shared
+# callsite further down still names VegaVK's 'pr' and 'pfd'. Bind pr to the
+# same poll result and read the master fd through pfds[0].
+if "struct pollfd pfds[2]" in text and "pfd.revents" in text:
+    text, npoll = re.subn(
+        r"(?m)^([ \t]*)if \(poll\(pfds, npfds, busy \? 2 : 50\) > 0 && npfds == 2 && \(pfds\[1\]\.revents & POLLIN\)\) \{",
+        r"\1const int pr = poll(pfds, npfds, busy ? 2 : 50);\n\1if (pr > 0 && npfds == 2 && (pfds[1].revents & POLLIN)) {",
+        text, count=1)
+    nref = text.count("(pr > 0 && (pfd.revents & POLLIN))")
+    text = text.replace("(pr > 0 && (pfd.revents & POLLIN))",
+                        "(pr > 0 && (pfds[0].revents & POLLIN))")
+    print("fixup: ours poll loop patched (poll=%d, refs=%d)" % (npoll, nref))
 
 if text != original:
     path.write_text(text, encoding="utf-8")
