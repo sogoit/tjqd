@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "G1UltraVK D9500",
+  "description": "PanVK Vulkan driver for MediaTek Dimensity 9500 (Mali-G1-Ultra MC12).",
+  "author": "G1UltraVK CI (PanVK: JimVulkan/Mesa; VegaVK patches: DavidVega707)",
+  "packageVersion": 1,
+  "vendor": "Mesa",
+  "driverVersion": "Vulkan 1.4.370",
+  "minApi": 31,
+  "libraryName": "libvulkan_panfrost.so"
+}
