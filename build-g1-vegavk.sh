@@ -1,0 +1,195 @@
+#!/bin/sh
+# G1UltraVK CI build: JimVulkan r11 + VegaVK 1.2.3-exp patches.
+#
+# usage: sh scripts/build-g1-vegavk.sh <android-ndk> [variant]
+#
+# variant:
+#   theirs  r11 + VegaVK patches, 3-way merge; conflicting hunks take VegaVK
+#   ours    r11 + VegaVK patches, 3-way merge; conflicting hunks take r11
+#   vegavk  exact VegaVK 1.2.3-exp baseline (JimVulkan v1.6.0 + all patches)
+#   r11     exact JimVulkan r11 baseline (v1.7.0, no VegaVK patches)
+#
+# outputs:
+#   dist/G1UltraVK-<variant>-<label>.zip (+ .sha256)
+#   ci-report/   (merge logs, conflict report, build log, BUILD_INFO)
+#
+# The script deletes ci-work/, ci-report/ and dist/ before it starts.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+NDK=${1:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}
+VARIANT=${2:-${VARIANT:-theirs}}
+
+case "$VARIANT" in
+    theirs|ours|vegavk|r11) ;;
+    *) echo "error: variant must be theirs, ours, vegavk or r11 (got: $VARIANT)" >&2; exit 2 ;;
+esac
+
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+    echo "error: pass the Android NDK path (r29 or newer) as argument 1" >&2
+    exit 2
+fi
+
+for tool in git python3 meson ninja pkg-config glslangValidator; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: required tool not found in PATH: $tool" >&2
+        exit 2
+    fi
+done
+
+# Pinned upstream revisions (do not change without re-reading docs).
+JIM_REPO=${JIM_REPO:-https://github.com/JimVulkan/mali-panvk.git}
+VEGAVK_REPO=${VEGAVK_REPO:-https://github.com/DavidVega707/VegaVK.git}
+JIM_R11=${JIM_R11:-f43437501d8cd8c0733327adaf87d818d86ce64b}   # v1.7.0 = r11
+JIM_BASE=${JIM_BASE:-58f2c55854bd48b18df756edb11f187af9cd2fde} # v1.6.0 = r10 (merge base)
+VEGAVK_COMMIT=${VEGAVK_COMMIT:-3b22d9f8c79c2b5bef4fc08ee9549f28277f22bb} # tag 1.2.3 = 1.2.3-exp
+VERSION_LABEL=${VERSION_LABEL:-27.0.0-devel}
+
+WORK=${WORK_DIR:-$ROOT/ci-work}
+REPORT=$ROOT/ci-report
+
+# This script is meant for a clean CI checkout. Guard the paths we delete.
+case "$WORK" in
+    "$ROOT"/*) ;;
+    *) echo "error: WORK_DIR must be inside $ROOT" >&2; exit 2 ;;
+esac
+rm -rf "$WORK" "$REPORT" "$ROOT/dist"
+mkdir -p "$WORK" "$REPORT" "$ROOT/dist"
+
+JIM="$WORK/mali-panvk"
+VEGAVK="$WORK/VegaVK"
+
+{
+    echo "variant: $VARIANT"
+    echo "r11 request: $JIM_R11"
+    echo "r10 base: $JIM_BASE"
+    echo "VegaVK commit request: $VEGAVK_COMMIT"
+    echo "started (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$REPORT/summary.txt"
+
+echo "== Variant: $VARIANT =="
+
+if ! git clone --quiet "$JIM_REPO" "$JIM"; then
+    echo "error: could not clone $JIM_REPO" >&2
+    exit 1
+fi
+if ! git clone --quiet "$VEGAVK_REPO" "$VEGAVK"; then
+    echo "error: could not clone $VEGAVK_REPO" >&2
+    exit 1
+fi
+
+git -C "$JIM" config user.name "g1ultravk-ci"
+git -C "$JIM" config user.email "g1ultravk-ci@users.noreply.github.com"
+
+git -C "$JIM" cat-file -e "$JIM_R11^{commit}"
+git -C "$JIM" cat-file -e "$JIM_BASE^{commit}"
+git -C "$VEGAVK" checkout --quiet "$VEGAVK_COMMIT"
+git -C "$VEGAVK" rev-parse HEAD > "$REPORT/vegavk-commit.txt"
+
+echo "== 1/4 Apply VegaVK 1.2.3-exp patches onto JimVulkan v1.6.0 =="
+git -C "$JIM" checkout --quiet -B vegavk "$JIM_BASE"
+: > "$REPORT/vegapatch-apply.log"
+for patch in "$VEGAVK"/patches/*.patch "$VEGAVK"/patches/exp/*.patch; do
+    [ -f "$patch" ] || continue
+    echo "apply $(basename -- "$patch")" | tee -a "$REPORT/vegapatch-apply.log"
+    if ! git -C "$JIM" am --no-gpg-sign --3way "$patch" >> "$REPORT/vegapatch-apply.log" 2>&1; then
+        echo "error: git am failed for $patch; see ci-report/vegapatch-apply.log" >&2
+        tail -n 60 "$REPORT/vegapatch-apply.log" >&2
+        exit 1
+    fi
+done
+git -C "$JIM" rev-list --count "$JIM_BASE"..vegavk > "$REPORT/vegapatch-commit-count.txt"
+echo "VegaVK branch: $(git -C "$JIM" rev-parse vegavk)" >> "$REPORT/summary.txt"
+
+if [ "$VARIANT" = "vegavk" ]; then
+    git -C "$JIM" checkout --quiet -B build vegavk
+    echo "chosen tree: VegaVK 1.2.3-exp baseline (v1.6.0 + patches, no r11 merge)" >> "$REPORT/summary.txt"
+elif [ "$VARIANT" = "r11" ]; then
+    git -C "$JIM" checkout --quiet -B build "$JIM_R11"
+    echo "chosen tree: JimVulkan r11 baseline (v1.7.0, no VegaVK patches)" >> "$REPORT/summary.txt"
+else
+    echo "== 2/4 Merge VegaVK branch with r11 (clean attempt, then -X $VARIANT) =="
+    git -C "$JIM" checkout --quiet -B build "$JIM_R11"
+    : > "$REPORT/conflict-files.txt"
+    echo "(no conflicts)" > "$REPORT/conflict-files.txt"
+
+    if git -C "$JIM" merge --no-edit vegavk > "$REPORT/merge-clean.log" 2>&1; then
+        echo "clean 3-way merge (no conflicts)" >> "$REPORT/summary.txt"
+    else
+        echo "clean merge had conflicts; recording them, then retrying with -X $VARIANT" >> "$REPORT/summary.txt"
+        git -C "$JIM" diff --name-only --diff-filter=U | sort -u > "$REPORT/conflict-files.txt" || true
+        git -C "$JIM" diff > "$REPORT/clean-merge-conflicts.diff" 2>/dev/null || true
+        git -C "$JIM" merge --abort
+        git -C "$JIM" checkout --quiet -B build "$JIM_R11"
+        if ! git -C "$JIM" merge --no-edit -X "$VARIANT" vegavk > "$REPORT/merge-$VARIANT.log" 2>&1; then
+            echo "error: merge -X $VARIANT failed; see ci-report/merge-$VARIANT.log" >&2
+            tail -n 60 "$REPORT/merge-$VARIANT.log" >&2
+            exit 1
+        fi
+        echo "merged with -X $VARIANT (conflict hunks resolved toward $VARIANT)" >> "$REPORT/summary.txt"
+    fi
+fi
+
+if [ -n "$(git -C "$JIM" ls-files -u)" ]; then
+    echo "error: unresolved merge entries remain" >&2
+    git -C "$JIM" ls-files -u >&2
+    exit 1
+fi
+
+# Optional extra patches supplied later by the maintainer: put *.patch files
+# in <repo>/extra-patches/ (sorted by name) and they are applied on top of the
+# chosen tree before the build. No extra patches are shipped by default.
+EXTRA=${EXTRA_PATCH_DIR:-$ROOT/extra-patches}
+if [ -d "$EXTRA" ]; then
+    for patch in "$EXTRA"/*.patch; do
+        [ -f "$patch" ] || continue
+        echo "applying extra patch $(basename -- "$patch")" | tee -a "$REPORT/extra-patches.log"
+        git -C "$JIM" apply --check "$patch"
+        git -C "$JIM" apply "$patch"
+        git -C "$JIM" diff --stat > "$REPORT/extra-patches-stat.txt" || true
+    done
+fi
+
+git -C "$JIM" rev-parse HEAD > "$REPORT/final-commit.txt"
+git -C "$JIM" diff --stat > "$REPORT/final-uncommitted-stat.txt" || true
+git -C "$JIM" log --oneline --max-count=12 > "$REPORT/git-log-head.txt" || true
+
+echo "== 3/4 Build libvulkan_panfrost.so =="
+if ! ( cd "$JIM" && sh ./build.sh "$NDK" ) > "$REPORT/build.log" 2>&1; then
+    echo "error: upstream build.sh failed; last 120 lines of ci-report/build.log:" >&2
+    tail -n 120 "$REPORT/build.log" >&2
+    exit 1
+fi
+tail -n 20 "$REPORT/build.log"
+
+UPSTREAM_ZIP=
+for candidate in "$JIM"/dist/mali-panvk-*.zip; do
+    [ -f "$candidate" ] || continue
+    if [ -z "$UPSTREAM_ZIP" ] || [ "$candidate" -nt "$UPSTREAM_ZIP" ]; then
+        UPSTREAM_ZIP=$candidate
+    fi
+done
+if [ -z "$UPSTREAM_ZIP" ]; then
+    echo "error: upstream build.sh did not produce dist/mali-panvk-*.zip" >&2
+    exit 1
+fi
+
+echo "== 4/4 Package the G1UltraVK zip =="
+{
+    echo "variant: $VARIANT"
+    echo "build commit: $(cat "$REPORT/final-commit.txt")"
+    echo "r11 commit: $JIM_R11"
+    echo "r10 base commit: $JIM_BASE"
+    echo "VegaVK commit: $(cat "$REPORT/vegavk-commit.txt")"
+    echo "built (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "upstream zip: $(basename -- "$UPSTREAM_ZIP")"
+    echo "upstream VERSION: $(cat "$JIM/VERSION" 2>/dev/null || echo unknown)"
+} > "$REPORT/BUILD_INFO.txt"
+
+python3 "$ROOT/scripts/package-g1-vegavk.py" \
+    "$UPSTREAM_ZIP" "$ROOT/dist" "$VARIANT" "$REPORT/BUILD_INFO.txt" "$VERSION_LABEL"
+
+echo
+echo "Done. Artifacts:"
+ls -l "$ROOT/dist"
+echo "Report: $REPORT"

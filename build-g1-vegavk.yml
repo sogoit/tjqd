@@ -1,0 +1,126 @@
+# =============================================================================
+# G1UltraVK：天玑9500 (Mali-G1-Ultra) 的 PanVK 驱动 —— GitHub Actions 构建
+# -----------------------------------------------------------------------------
+#  网页操作:  Actions -> "G1UltraVK hybrid build" -> Run workflow -> 选 variant
+#  产物:      运行页面底部的 Artifacts:
+#               G1UltraVK-<variant>       -> 里面的 G1UltraVK-*.zip 是驱动包
+#               g1-report-<variant>       -> 合并报告 / 构建日志 / BUILD_INFO
+#  变体:
+#    theirs  r11 + VegaVK 补丁；合并冲突的 hunk 取 VegaVK（先试这个）
+#    ours    r11 + VegaVK 补丁；合并冲突的 hunk 取 r11
+#    vegavk  原版 VegaVK 1.2.3-exp（r10 + 全部补丁，不含 r11 修复）
+#    r11     原版 JimVulkan r11（不含 VegaVK 补丁）
+#  依赖:     JimVulkan/mali-panvk 与 DavidVega707/VegaVK 是公开仓库，不需要
+#            token，也不需要 fork；工作流会用固定 commit 检出它们。
+# =============================================================================
+
+name: G1UltraVK hybrid build
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "theirs=冲突取VegaVK(先试) / ours=冲突取r11 / vegavk=原VegaVK / r11=原r11"
+        required: true
+        default: "theirs"
+        type: choice
+        options:
+          - theirs
+          - ours
+          - vegavk
+          - r11
+
+# 只需要读取本仓库；不需要给 Actions 写权限，也不生成 Release。
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: G1UltraVK-${{ inputs.variant }}
+    runs-on: ubuntu-24.04
+    # Ubuntu 26.04 的 apt 源里有 LLVM 21（上游 build.sh 的主机工具用这个版本）。
+    # 工作流在容器里跑，避免 ubuntu-24.04 runner 默认的 LLVM 版本太旧。
+    container: ubuntu:26.04
+    timeout-minutes: 240
+
+    steps:
+      # ---------------------------------------------------------------
+      # 1) GitHub 的 checkout action 需要 git；ubuntu:26.04 基础镜像里
+      #    默认没有 git，所以先装它。（在 checkout 之前运行）
+      # ---------------------------------------------------------------
+      - name: 1. Install git before checkout
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: 2. Checkout this build kit
+        uses: actions/checkout@v4
+
+      # ---------------------------------------------------------------
+      # 2) 上游 build.sh 的主机阶段需要: meson/ninja/python + mako/
+      #    packaging/yaml + LLVM 21(clang/libclc/spirv translator) +
+      #    glslangValidator；build-essential 提供宿主编译器。
+      # ---------------------------------------------------------------
+      - name: 3. Install Meson / LLVM 21 / Python build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl unzip zip git \
+            meson ninja-build pkg-config glslang-tools \
+            python3 python3-mako python3-packaging python3-yaml \
+            clang-21 llvm-21-dev libclang-21-dev libclc-21-dev libllvmspirvlib-21-dev
+
+      # ---------------------------------------------------------------
+      # 3) Android NDK r29：上游要求 r29+ (r28 的 gralloc 编译会失败)
+      #    下载约 780 MB，解压后的目录名是 /opt/android-ndk-r29。
+      # ---------------------------------------------------------------
+      - name: 4. Install Android NDK r29
+        run: |
+          set -e
+          curl -fsSL -o /tmp/android-ndk-r29-linux.zip \
+            https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          unzip -q /tmp/android-ndk-r29-linux.zip -d /opt
+          rm -f /tmp/android-ndk-r29-linux.zip
+          echo "ANDROID_NDK_HOME=/opt/android-ndk-r29" >> "$GITHUB_ENV"
+
+      # ---------------------------------------------------------------
+      # 4) 核心步骤由 scripts/build-g1-vegavk.sh 完成：
+      #    - clone JimVulkan 与 VegaVK，并检出固定 commit
+      #    - 在 JimVulkan v1.6.0 上 git am 应用 VegaVK 1.2.3-exp 的全部补丁
+      #      (patches/0001..0019 + patches/exp/0020..0024)
+      #    - 与 v1.7.0 (r11) 做三方合并；先记录干净合并的冲突文件，
+      #      再用 -X theirs / -X ours 重新合并（按选定的 variant）
+      #    - 调用上游 build.sh 交叉编译 libvulkan_panfrost.so
+      #    - 调用 scripts/package-g1-vegavk.py 打包成 AdrenoTools 风格 zip
+      # 构建日志会完整写到 ci-report/build.log，失败时终端只显示末尾 120 行。
+      # ---------------------------------------------------------------
+      - name: 5. Merge, build and package
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: sh ./scripts/build-g1-vegavk.sh "$ANDROID_NDK_HOME" "$VARIANT"
+
+      # ---------------------------------------------------------------
+      # 5) 无论成功失败都上传报告（合并冲突列表、build.log、BUILD_INFO）。
+      #    失败时下载这个 artifact 发给助手即可。
+      # ---------------------------------------------------------------
+      - name: 6. Upload build report (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g1-report-${{ inputs.variant }}
+          path: ci-report/**
+          if-no-files-found: ignore
+
+      # ---------------------------------------------------------------
+      # 6) 只有构建成功才会上传驱动 zip。下载的是一个 artifact 外包装，
+      #    解压后里面才是真正的 G1UltraVK-<variant>-27.0.0-devel.zip。
+      # ---------------------------------------------------------------
+      - name: 7. Upload driver package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: G1UltraVK-${{ inputs.variant }}
+          path: |
+            dist/G1UltraVK-*.zip
+            dist/G1UltraVK-*.zip.sha256
+          if-no-files-found: error
