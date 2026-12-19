@@ -223,6 +223,24 @@ if n:
     print("fixup: removed stale bo_pool->retained initialisation")
 else:
     print("fixup: no stale bo_pool->retained initialisation")
+
+# panvk_bc_emu.c: both branches added the same UNORM8 switch cases at two
+# different positions, so the 3-way merge kept both copies. Drop any repeats
+# of this block, keeping the first.
+bc = root / "src" / "panfrost" / "vulkan" / "panvk_bc_emu.c"
+bt = bc.read_text(encoding="utf-8")
+case_pat = re.compile(
+    r"(?m)^[ \t]*case VK_FORMAT_R8G8B8A8_UNORM:[ \t]*\r?\n"
+    r"[ \t]*case VK_FORMAT_R8G8B8A8_SRGB:[ \t]*\r?\n"
+    r"[ \t]*return PANVK_BC_EMU_UNORM8;[ \t]*\r?\n")
+hits = list(case_pat.finditer(bt))
+if len(hits) > 1:
+    for mm in reversed(hits[1:]):
+        bt = bt[:mm.start()] + bt[mm.end():]
+    bc.write_text(bt, encoding="utf-8")
+    print("fixup: removed %d duplicate UNORM8 case block(s)" % (len(hits) - 1))
+else:
+    print("fixup: UNORM8 case block count OK (%d)" % len(hits))
 KBASE_FIXUP_PY
     if ! python3 "$WORK/merge-fixups.py" "$JIM" > "$REPORT/merge-fixups.log" 2>&1; then
         echo "error: merge-fixups.py failed; see ci-report/merge-fixups.log" >&2
