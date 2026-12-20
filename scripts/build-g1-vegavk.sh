@@ -155,6 +155,15 @@ if [ "$VARIANT" = "ours" ]; then
             git -C "$JIM" checkout "$JIM_R11" -- "$rel"
         fi
     done < "$WORK/both-files.txt"
+    # These two VegaVK-only .c files implement the descriptor structs from
+    # panvk_cmd_desc_state.h / panvk_cmd_meta.h, whose whole files above are
+    # r11's now. Keep the implementation side on r11 too.
+    for rel in \
+        src/panfrost/vulkan/panvk_vX_cmd_desc_state.c \
+        src/panfrost/vulkan/panvk_vX_cmd_meta.c; do
+        git -C "$JIM" checkout "$JIM_R11" -- "$rel"
+    done
+    echo "ours: additionally took r11 panvk_vX_cmd_desc_state.c and panvk_vX_cmd_meta.c" >> "$REPORT/summary.txt"
 fi
 
 if [ -n "$(git -C "$JIM" ls-files -u)" ]; then
