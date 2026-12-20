@@ -298,6 +298,19 @@ else:
     else:
         print("fixup: cmd_draw.h include guard anchor not found")
 
+# VegaVK 0018 renames pan_props' pan_compute_max_thread_count to
+# pan_compute_max_threads_per_core (same two-arg signature). r11's restored
+# csf/panvk_cmd_buffer.h still calls the old name; map that one call site.
+cb = root / "src" / "panfrost" / "vulkan" / "csf" / "panvk_cmd_buffer.h"
+ct = cb.read_text(encoding="utf-8")
+if "pan_compute_max_thread_count(" in ct:
+    ct = ct.replace("pan_compute_max_thread_count(",
+                    "pan_compute_max_threads_per_core(")
+    cb.write_text(ct, encoding="utf-8")
+    print("fixup: mapped pan_compute_max_thread_count to VegaVK's renamed helper")
+else:
+    print("fixup: pan_compute_max_thread_count call not present")
+
 # With -X theirs, panvk_mempool.h has VegaVK's shared-pool fields (no
 # 'retained'), while the common inline panvk_bo_pool_init() kept r11's
 # bo_pool->retained = 0 line. Drop the now-stale initialisation; the
