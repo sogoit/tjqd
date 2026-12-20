@@ -276,6 +276,28 @@ if text != original:
     path.write_text(text, encoding="utf-8")
 print("fixup: done, changed=%s" % (text != original))
 
+# ours took r11's whole panvk_cmd_draw.h to match r11's draw implementations,
+# which also removed VegaVK's declaration of flush_tess_coalesce. Other
+# VegaVK-only files still call it. r11 does not build VegaVK's coalesced-tess
+# state, so a no-op stub is the compatible definition.
+dp = root / "src" / "panfrost" / "vulkan" / "panvk_cmd_draw.h"
+dt = dp.read_text(encoding="utf-8")
+if "flush_tess_coalesce" in dt:
+    print("fixup: cmd_draw tess-coalesce helper already present")
+else:
+    cut = dt.rfind("\n#endif")
+    if cut > 0:
+        stub = ("\nstatic inline void\n"
+                "panvk_per_arch(flush_tess_coalesce)(struct panvk_cmd_buffer *cmdbuf)\n"
+                "{\n"
+                "   (void)cmdbuf;\n"
+                "}\n")
+        dt = dt[:cut] + stub + dt[cut:]
+        dp.write_text(dt, encoding="utf-8")
+        print("fixup: added no-op flush_tess_coalesce stub for r11 cmd_draw.h")
+    else:
+        print("fixup: cmd_draw.h include guard anchor not found")
+
 # With -X theirs, panvk_mempool.h has VegaVK's shared-pool fields (no
 # 'retained'), while the common inline panvk_bo_pool_init() kept r11's
 # bo_pool->retained = 0 line. Drop the now-stale initialisation; the
